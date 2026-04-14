@@ -1,0 +1,10 @@
+# Textbooks / course PDFs (but keep report outputs)
+*.pdf
+!Oblig*.pdf
+
+# R cache and output files
+*_cache/
+*_files/
+
+# R output
+*.html

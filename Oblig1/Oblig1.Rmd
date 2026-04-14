@@ -1,0 +1,357 @@
+---
+title: "Oblig1"
+author: "Alper Yarenbasi, group 52"
+output: pdf_document
+---
+
+```{r preprations, include=FALSE}
+library("MASS")
+library("ggplot2")
+library("ggfortify")
+library("dplyr")
+library("knitr")
+library("rmarkdown")
+```
+
+## Problem 1
+
+### a)
+
+The expected test MSE at a fixed covariate value $x_0$ is
+
+$$
+\mathrm{MSE}(x_0) = \mathbb{E}\left[(Y_0 - \hat f(x_0))^2 \mid X_0 = x_0\right],
+$$
+
+where $Y_0 = f(x_0) + \varepsilon_0$.
+
+### b)
+
+Using $\mathbb{E}[\varepsilon_0]=0$ and $\mathrm{Var}(\varepsilon_0)=\sigma^2$, we get
+
+$$
+\mathrm{MSE}(x_0)
+= \mathrm{Var}\!\left(\hat f(x_0)\right)
++\left(\mathbb{E}[\hat f(x_0)] - f(x_0)\right)^2
++\sigma^2.
+$$
+
+### c)
+
+The three terms are:
+
+1. **Variance** of the estimator: how much $\hat f(x_0)$ changes across different training sets.
+2. **Squared bias**: how far the average estimate $\mathbb{E}[\hat f(x_0)]$ is from the true $f(x_0)$.
+3. **Irreducible error** $\sigma^2$: noise in the data that no model can eliminate.
+
+### d)
+
+(i) **False.** The bias-variance tradeoff is mainly a prediction concern; inference focuses more on interpretability
+and uncertainty of parameter estimates.
+
+(ii) **False.** Even with infinite data, the irreducible error $\sigma^2$ remains, and bias may not vanish.
+
+(iii) **False.** Prediction accuracy depends on both bias and variance; the lowest squared bias alone can have
+high variance and worse MSE.
+
+(iv) **False.** With large $\sigma^2$ the data are noisy, so highly flexible models tend to overfit and are less
+reliable.
+
+### e)
+
+(i) **True.** Smaller $K$ means fewer neighbors and a more flexible KNN fit.
+
+(ii) **False.** The squared bias is not always the largest component; variance or irreducible error can dominate.
+
+(iii) **True.** The validation total error (lila) has a clear minimum, so we can pick $K$ near that minimum.
+
+(iv) **True.** In the plotted range, total error at small $K$ is lower than at large $K$, so overfitting is
+preferable to underfitting if forced to choose.
+
+### f)
+
+The correlation is
+
+$$
+\rho = \frac{\Sigma_{12}}{\sqrt{\Sigma_{11}\Sigma_{22}}}
+= \frac{0.3}{\sqrt{9 \cdot 4}} = \frac{0.3}{6} = 0.05,
+$$
+
+so the correct choice is **(i) 0.05**.
+
+### g)
+
+The correct plot is **C**. The variance in the second coordinate is larger (4 vs 1), so the contours are
+elongated vertically, and the positive covariance (0.2) gives a slight positive tilt.
+
+## Problem 2
+
+```{r problem-2-data, include=FALSE}
+id <- "1nLen1ckdnX4P9n8ShZeU7zbXpLc7qiwt"
+d.worm <- read.csv(sprintf("https://docs.google.com/uc?id=%s&export=download", id))
+
+head(d.worm)
+str(d.worm)
+```
+
+### a)
+
+The dataset has **143 rows** and **5 columns**. Qualitative variables: `Gattung` (genus),
+`Nummer` (ID), `FANGDATUM` (date). Quantitative variables: `GEWICHT` (weight) and
+`MAGENUMF` (stomach circumference).
+
+### b)
+
+```{r problem-2-scatter}
+ggplot(d.worm, aes(x = MAGENUMF, y = GEWICHT, colour = Gattung)) +
+  geom_point() +
+  theme_bw()
+
+d.worm <- d.worm %>%
+  mutate(
+    log_GEWICHT = log(GEWICHT),
+    log_MAGENUMF = log(MAGENUMF)
+  )
+
+ggplot(d.worm, aes(x = log_MAGENUMF, y = log_GEWICHT, colour = Gattung)) +
+  geom_point() +
+  theme_bw()
+```
+
+The raw scatterplot looks slightly curved, while the log-log plot is closer to linear. I will use
+$\log(\mathrm{GEWICHT})$ and $\log(\mathrm{MAGENUMF})$ in the regression.
+
+### c)
+
+```{r problem-2-model-prep, include=FALSE}
+d.worm$Gattung <- factor(d.worm$Gattung, levels = c("L", "N", "Oc"))
+m2 <- lm(log_GEWICHT ~ log_MAGENUMF + Gattung, data = d.worm)
+b <- coef(m2)
+a2 <- anova(m2)
+p_gattung <- a2["Gattung", "Pr(>F)"]
+```
+
+```{r problem-2-model}
+summary(m2)
+```
+
+Model equations (log-scale):
+
+- **L (baseline)**:
+  $\log(\mathrm{GEWICHT}) = `r round(b["(Intercept)"], 3)` + `r round(b["log_MAGENUMF"], 3)` \log(\mathrm{MAGENUMF})$
+- **N**:
+  $\log(\mathrm{GEWICHT}) = `r round(b["(Intercept)"] + b["GattungN"], 3)` + `r round(b["log_MAGENUMF"], 3)` \log(\mathrm{MAGENUMF})$
+- **Oc**:
+  $\log(\mathrm{GEWICHT}) = `r round(b["(Intercept)"] + b["GattungOc"], 3)` + `r round(b["log_MAGENUMF"], 3)` \log(\mathrm{MAGENUMF})$
+
+We find evidence that **Gattung impacts weight** if the overall test for the factor is significant.
+Here the p-value is `r signif(p_gattung, 3)`, so `r ifelse(p_gattung < 0.05, "yes (significant).", "no (not significant).")`
+
+### d)
+
+```{r problem-2-interaction}
+m2_int <- lm(log_GEWICHT ~ log_MAGENUMF * Gattung, data = d.worm)
+a_int <- anova(m2, m2_int)
+a_int
+p_int <- a_int[2, "Pr(>F)"]
+```
+
+We test the interaction by comparing the no-interaction model (m2) with the interaction model (m2_int).
+If the p-value is below 0.05, the interaction is relevant, otherwise it is not. Here the p-value is
+`r signif(p_int, 3)`, so `r ifelse(p_int < 0.05, "the interaction is relevant.", "the interaction is not relevant.")`
+
+### e)
+
+```{r problem-2-residuals}
+autoplot(m2, which = 1:2, ncol = 2)
+
+m2_raw <- lm(GEWICHT ~ MAGENUMF + Gattung, data = d.worm)
+autoplot(m2_raw, which = 1:2, ncol = 2)
+```
+
+For the log-log model, the residuals are more evenly spread around zero and the scale-location plot is
+closer to flat, suggesting more constant variance. The raw-scale model shows clearer curvature and
+increasing spread, which indicates a poorer fit. Overall, the transformed
+model better satisfies the linear regression assumptions.
+
+### f)
+
+Residual analysis checks whether the model assumptions (linearity, constant variance, normal errors, no
+systematic patterns) are reasonable. If they are violated, our estimates, standard errors, confidence
+intervals, and p-values can be misleading, and predictions can be biased.
+
+If assumptions are violated, we can:
+
+- Transform variables (e.g., log) to stabilize variance and improve linearity.
+- Add or change predictors, or include interactions.
+- Use a different model class.
+
+### g)
+
+(i) **False.** A p-value is computed assuming $H_0$ is true; it is not the probability that $H_0$ is true.
+
+(ii) **False.** A large p-value means we do not have enough evidence against $H_0$, but it does not prove $H_1$
+is false.
+
+(iii) **True.** The p-value is the probability, under $H_0$, of observing a result at least as extreme as the
+one obtained.
+
+(iv) **False.** A p-value is not the probability that the results happened "by random chance", it is conditional
+on $H_0$ being true.
+
+## Problem 3
+
+### a)
+
+Starting from
+$$
+p_i = \frac{\exp(\beta_0 + \beta_1 x_{i1} + \beta_2 x_{i2} + \beta_3 x_{i3} + \beta_4 x_{i4})}
+{1 + \exp(\beta_0 + \beta_1 x_{i1} + \beta_2 x_{i2} + \beta_3 x_{i3} + \beta_4 x_{i4})},
+$$
+we get
+$$
+\frac{p_i}{1 - p_i} = \exp(\beta_0 + \beta_1 x_{i1} + \beta_2 x_{i2} + \beta_3 x_{i3} + \beta_4 x_{i4}),
+$$
+so
+$$
+\log\left(\frac{p_i}{1 - p_i}\right) = \beta_0 + \beta_1 x_{i1} + \beta_2 x_{i2} + \beta_3 x_{i3} + \beta_4 x_{i4},
+$$
+which is linear in the covariates.
+
+### b)
+
+The coefficient $\beta_1$ (ACE.1) is 0.36338, so one additional ace by player 1 increases the
+log-odds of winning by 0.36338. Equivalently, the odds of winning are multiplied by
+$\exp(0.36338) \approx 1.44$, i.e., about a 44% increase in odds, holding the other covariates fixed.
+
+### c)
+
+```{r problem-3-data}
+id <- "1GNbIhjdhuwPOBr0Qz82JMkdjUVBuSoZd"
+tennis <- read.csv(sprintf("https://docs.google.com/uc?id=%s&export=download", id), header = TRUE)
+
+tennis$ACEdiff <- tennis$ACE.1 - tennis$ACE.2
+tennis$UFEdiff <- tennis$UFE.1 - tennis$UFE.2
+
+n <- nrow(tennis)
+set.seed(1234)
+train <- sort(sample(n, size = n / 2, replace = FALSE))
+tennisTest <- tennis[-train, ]
+tennisTrain <- tennis[train, ]
+```
+
+```{r problem-3-logit}
+m3 <- glm(Result ~ ACEdiff + UFEdiff, data = tennisTrain, family = "binomial")
+summary(m3)
+
+b0 <- coef(m3)[1]
+b1 <- coef(m3)[2]
+b2 <- coef(m3)[3]
+
+slope <- -b1 / b2
+intercept <- -b0 / b2
+```
+
+The class boundary for $\hat{P}(Y=1|x) = 0.5$ is where the logit equals 0:
+
+$$
+\beta_0 + \beta_1 x_1 + \beta_2 x_2 = 0
+\Rightarrow x_2 = -\frac{\beta_1}{\beta_2} x_1 - \frac{\beta_0}{\beta_2},
+$$
+
+so the boundary is $x_2 = b x_1 + a$ with $b = -\beta_1 / \beta_2$ and $a = -\beta_0 / \beta_2$.
+
+```{r problem-3-plot}
+ggplot(tennisTrain, aes(x = ACEdiff, y = UFEdiff, colour = factor(Result))) +
+  geom_point() +
+  geom_abline(slope = slope, intercept = intercept) +
+  theme_bw()
+```
+
+```{r problem-3-confusion}
+prob_test <- predict(m3, newdata = tennisTest, type = "response")
+pred_test <- ifelse(prob_test > 0.5, 1, 0)
+
+conf <- table(Predicted = pred_test, Actual = tennisTest$Result)
+conf
+
+tp <- conf["1", "1"]
+fn <- conf["0", "1"]
+tn <- conf["0", "0"]
+fp <- conf["1", "0"]
+
+sensitivity <- tp / (tp + fn)
+specificity <- tn / (tn + fp)
+
+data.frame(
+  sensitivity = sensitivity,
+  specificity = specificity
+)
+```
+
+### d)
+
+In this two-class, two-covariate setting:
+
+- $\pi_k$ is the prior probability of class $k$ (win/loss for player 1).
+- $\mu_k$ is the class-mean vector for the two covariates $(\text{ACEdiff}, \text{UFEdiff})$ in class $k$.
+- $\Sigma$ is the common covariance matrix of the covariates (assumed the same for both classes in LDA).
+- $f_k(x)$ is the multivariate normal density for class $k$ with mean $\mu_k$ and covariance $\Sigma$.
+
+### f)
+
+```{r problem-3-lda}
+tennisTrain$Result <- factor(tennisTrain$Result)
+tennisTest$Result <- factor(tennisTest$Result, levels = levels(tennisTrain$Result))
+
+lda_fit <- lda(Result ~ ACEdiff + UFEdiff, data = tennisTrain)
+lda_pred <- predict(lda_fit, newdata = tennisTest)
+post <- lda_pred$posterior[, "1"]
+pred_lda <- ifelse(post > 0.5, "1", "0")
+pred_lda <- factor(pred_lda, levels = levels(tennisTrain$Result))
+
+conf_lda <- table(Predicted = pred_lda, Actual = tennisTest$Result)
+conf_lda
+
+tp <- conf_lda["1", "1"]
+fn <- conf_lda["0", "1"]
+tn <- conf_lda["0", "0"]
+fp <- conf_lda["1", "0"]
+
+sensitivity <- tp / (tp + fn)
+specificity <- tn / (tn + fp)
+
+data.frame(
+  sensitivity = sensitivity,
+  specificity = specificity
+)
+```
+
+### g)
+
+```{r problem-3-qda}
+qda_fit <- qda(Result ~ ACEdiff + UFEdiff, data = tennisTrain)
+qda_pred <- predict(qda_fit, newdata = tennisTest)
+post_qda <- qda_pred$posterior[, "1"]
+pred_qda <- ifelse(post_qda > 0.5, "1", "0")
+pred_qda <- factor(pred_qda, levels = levels(tennisTrain$Result))
+
+conf_qda <- table(Predicted = pred_qda, Actual = tennisTest$Result)
+conf_qda
+
+tp <- conf_qda["1", "1"]
+fn <- conf_qda["0", "1"]
+tn <- conf_qda["0", "0"]
+fp <- conf_qda["1", "0"]
+
+sensitivity <- tp / (tp + fn)
+specificity <- tn / (tn + fp)
+
+data.frame(
+  sensitivity = sensitivity,
+  specificity = specificity
+)
+```
+
+QDA allows a separate covariance matrix for each class (nonlinear boundary), whereas LDA assumes a
+common covariance matrix (linear boundary).

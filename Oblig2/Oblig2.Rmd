@@ -1,0 +1,302 @@
+---
+title: "Heart Disease Classification"
+author: "Alper Yarenbasi, group 52"
+date: "2026-04-12"
+output:
+  pdf_document:
+    number_sections: true
+header-includes:
+  - \usepackage{float}
+  - \floatplacement{figure}{H}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
+                      fig.width = 5, fig.height = 3.5, fig.align = "center")
+```
+
+```{r libraries, include=FALSE}
+library(ggplot2)
+library(dplyr)
+library(knitr)
+library(randomForest)
+library(caret)
+library(pROC)
+library(GGally)
+```
+
+---
+
+**Abstract**
+
+This project addresses the binary classification task of predicting whether a patient has heart disease based on clinical features. The data used is the Heart Failure Prediction Dataset (Fedesoriano, 2021), sourced from Kaggle, containing 918 observations and 11 predictors including age, sex, chest pain type, and resting blood pressure. Two classification methods from different course modules were applied: logistic regression (Module 4) and random forest (Module 8). After pre-processing, an 80/20 train/test split was used, with 5-fold cross-validation to tune the random forest hyperparameter `mtry`. Model performance was evaluated using accuracy, sensitivity, specificity, and AUC on the test set. The random forest achieved an accuracy of 89.3% and AUC of 0.944, outperforming logistic regression (accuracy 85.9%, AUC 0.940). The optimal value of `mtry` was 2, selected via 5-fold cross-validation. The most important predictors were `ST_Slope`, `Oldpeak`, `ExerciseAngina`, and `MaxHR`. These findings suggest that tree-based ensemble methods offer a slight but consistent advantage over linear classifiers for this task, though logistic regression remains competitive and more interpretable.
+
+---
+
+# Introduction
+
+Cardiovascular disease is one of the leading causes of death globally (WHO, 2025), and early prediction of heart disease can enable timely clinical intervention. This project tackles a **binary classification task**: predicting whether a patient has heart disease (yes/no) based on clinical measurements.
+
+The data set used is the **Heart Failure Prediction Dataset** provided by Fedesoriano (2021) on Kaggle. It combines data from five heart disease datasets and contains 918 patient records with 11 clinical features and a binary outcome variable (`HeartDisease`: 0 = no disease, 1 = disease).
+
+The purpose of this project is to compare the performance of two statistical learning methods - **logistic regression** and **random forest** - on this classification task. We are interested in both predictive accuracy and interpretability: which model performs better, and which clinical features are most predictive of heart disease?
+
+# Descriptive Data Analysis
+
+```{r load-data, echo=FALSE}
+heart <- read.csv("heart.csv")
+cat("Dimensions:", nrow(heart), "rows,", ncol(heart), "columns\n")
+```
+
+```{r summary-table, echo=FALSE}
+kable(summary(heart[, c("Age", "RestingBP", "Cholesterol", "MaxHR", "Oldpeak")]),
+      caption = "Summary statistics for continuous predictors")
+
+cat("Missing values (Cholesterol = 0):", sum(heart$Cholesterol == 0), "\n")
+cat("Missing values (RestingBP = 0):", sum(heart$RestingBP == 0), "\n")
+```
+
+Noticed the dataset containing `r sum(heart$Cholesterol == 0)` observations with `Cholesterol = 0` and `r sum(heart$RestingBP == 0)` with `RestingBP = 0`, both physiologically implausible and likely representing missing values. These rows are removed during pre-processing.
+
+```{r class-balance, fig.cap="Class balance: heart disease outcome", echo=FALSE}
+heart %>%
+  mutate(HeartDisease = factor(HeartDisease, labels = c("No", "Yes"))) %>%
+  ggplot(aes(x = HeartDisease, fill = HeartDisease)) +
+  geom_bar() +
+  geom_text(stat = "count", aes(label = ..count..), vjust = -0.5) +
+  scale_fill_manual(values = c("steelblue", "tomato")) +
+  labs(x = "Heart Disease", y = "Count", title = "Class Distribution") +
+  theme_minimal() + theme(legend.position = "none")
+```
+
+```{r distributions, fig.cap="Distribution of continuous predictors by heart disease status", fig.height=4.5}
+heart %>%
+  mutate(HeartDisease = factor(HeartDisease, labels = c("No", "Yes"))) %>%
+  tidyr::pivot_longer(cols = c(Age, RestingBP, MaxHR, Oldpeak),
+                      names_to = "Variable", values_to = "Value") %>%
+  ggplot(aes(x = HeartDisease, y = Value, fill = HeartDisease)) +
+  geom_boxplot() +
+  facet_wrap(~Variable, scales = "free_y") +
+  scale_fill_manual(values = c("steelblue", "tomato")) +
+  labs(x = "Heart Disease", y = "") +
+  theme_minimal() + theme(legend.position = "none")
+```
+
+From the boxplots, patients with heart disease tend to have higher `Oldpeak` and lower `MaxHR`, suggesting these may be important predictors.
+
+```{r ggpairs, fig.cap="Pairwise relationships between continuous predictors, coloured by heart disease status", fig.width=7, fig.height=6}
+heart %>%
+  mutate(HeartDisease = factor(HeartDisease, labels = c("No", "Yes"))) %>%
+  select(Age, RestingBP, Cholesterol, MaxHR, Oldpeak, HeartDisease) %>%
+  ggpairs(aes(color = HeartDisease, alpha = 0.4),
+          columns = 1:5,
+          upper = list(continuous = wrap("cor", size = 3)),
+          lower = list(continuous = wrap("points", size = 0.5)),
+          diag  = list(continuous = wrap("densityDiag"))) +
+  scale_color_manual(values = c("steelblue", "tomato")) +
+  scale_fill_manual(values  = c("steelblue", "tomato")) +
+  theme_minimal()
+```
+
+The pairwise plot was also explored including all 11 predictors, but excluded from this report due to the page limit. In both cases, correlations between predictors were generally low (strongest: Age-MaxHR at $corr = -0.38$), suggesting no multicollinearity concern. The main insight from the plot was the colour separation: `MaxHR` and `Oldpeak` show the clearest visual separation between heart disease and healthy patients, consistent with the boxplots above.
+
+# Data Pre-processing
+
+```{r preprocessing}
+# Remove rows with Cholesterol = 0 or RestingBP = 0 (physiologically implausible, likely missing)
+heart <- heart %>% filter(Cholesterol != 0, RestingBP != 0)
+
+# Convert categorical variables to factors
+heart <- heart %>%
+  mutate(
+    Sex            = factor(Sex),
+    ChestPainType  = factor(ChestPainType),
+    RestingECG     = factor(RestingECG),
+    ExerciseAngina = factor(ExerciseAngina),
+    ST_Slope       = factor(ST_Slope),
+    FastingBS      = factor(FastingBS),
+    HeartDisease   = factor(HeartDisease, levels = c(0, 1), labels = c("No", "Yes"))
+  )
+
+cat("Rows after removing Cholesterol = 0 and RestingBP = 0:", nrow(heart), "\n")
+
+# 80/20 train/test split
+set.seed(42)
+train_idx <- createDataPartition(heart$HeartDisease, p = 0.8, list = FALSE)
+train_data <- heart[train_idx, ]
+test_data  <- heart[-train_idx, ]
+
+cat("Training set:", nrow(train_data), "| Test set:", nrow(test_data), "\n")
+```
+
+A total of 173 observations (18.8%) were removed due to implausible zero values in `Cholesterol` and `RestingBP`. Removing these observations reduces sample size but avoids introducing bias from unrealistic values. The remaining 746 observations are used for all modelling.
+
+The dataset is split into 80% training and 20% test set using stratified sampling to preserve class proportions. All model selection and hyperparameter tuning is performed exclusively on the training set. The test set is held out for final evaluation only.
+
+Regarding model assumptions: logistic regression assumes no severe multicollinearity between predictors. This was verified through the pairwise correlation plot in Section 2, which showed generally low correlations between all continuous predictors (strongest: $corr = -0.38$ between Age and MaxHR). Random forest has no strict distributional assumptions.
+
+# Methods
+
+## Logistic Regression
+
+Logistic regression (Module 4) models the log-odds of the binary outcome as a linear function of the predictors:
+
+$$\log\left(\frac{p}{1-p}\right) = \beta_0 + \beta_1 X_1 + \cdots + \beta_p X_p$$
+
+where $p = P(\text{HeartDisease} = \text{Yes} \mid X)$. A predicted probability above 0.5 is classified as heart disease.
+
+**Strengths:** Interpretable coefficients, fast to fit, works well when the decision boundary is approximately linear.
+**Weaknesses:** Assumes a linear relationship between predictors and log-odds; may underfit complex non-linear patterns.
+
+There are no hyperparameters to tune for logistic regression.
+
+## Random Forest
+
+Random forest (Module 8) is an ensemble method that builds $B$ decision trees on bootstrap samples of the training data, using a random subset of `mtry` predictors at each split. Predictions are made by majority vote across all trees.
+
+**Strengths:** Handles non-linear relationships and interactions automatically, robust to outliers, provides variable importance measures.
+**Weaknesses:** Less interpretable than logistic regression, higher computational cost.
+
+The key hyperparameter is **`mtry`** (number of predictors considered at each split). We tune it using **5-fold cross-validation** on the training set, searching over `mtry` $\in \{2, 3, 4, 5, 6\}$.
+
+## Evaluation Metrics
+
+Both models are evaluated on the held-out test set using:
+
+- **Confusion matrix** (true/false positives and negatives)
+- **Accuracy** = $\frac{TP + TN}{TP + TN + FP + FN}$
+- **Sensitivity** = $\frac{TP}{TP + FN}$ (proportion of true heart disease cases correctly identified)
+- **Specificity** = $\frac{TN}{TN + FP}$ (proportion of healthy patients correctly identified)
+- **AUC** (Area Under the ROC Curve): summarizes classifier performance across all thresholds; ranges from 0.5 (random) to 1.0 (perfect).
+
+# Results
+
+## Logistic Regression
+
+```{r logistic, echo=TRUE}
+log_model <- glm(HeartDisease ~ ., data = train_data, family = binomial)
+
+# Predictions on test set
+log_probs <- predict(log_model, test_data, type = "response")
+#convert probability to yes if prob > 0.5
+log_pred  <- factor(ifelse(log_probs > 0.5, "Yes", "No"), levels = c("No", "Yes"))
+
+# Confusion matrix
+log_cm <- confusionMatrix(log_pred, test_data$HeartDisease, positive = "Yes")
+log_cm
+```
+
+```{r logistic-coef, fig.cap="Logistic regression: significant predictors (p < 0.05)"}
+coef_df <- summary(log_model)$coefficients %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("Predictor") %>%
+  filter(`Pr(>|z|)` < 0.05, Predictor != "(Intercept)") %>%
+  arrange(Estimate)
+
+ggplot(coef_df, aes(x = reorder(Predictor, Estimate), y = Estimate)) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  labs(x = "", y = "Coefficient estimate",
+       title = "Significant logistic regression coefficients") +
+  theme_minimal()
+```
+
+Being male (`SexM`), having a flat ST slope (`ST_SlopeFlat`), exercise-induced angina (`ExerciseAnginaY`), higher `Oldpeak`, and higher `RestingBP` are all significantly associated with increased risk of heart disease. Non-asymptomatic chest pain types (`ChestPainTypeATA`, `ChestPainTypeNAP`, `ChestPainTypeTA`) show lower predicted risk compared to the reference category (ASY - asymptomatic).
+
+## Random Forest
+
+```{r random-forest, echo=TRUE}
+set.seed(42)
+ctrl <- trainControl(method = "cv", number = 5,
+                     classProbs = TRUE, summaryFunction = twoClassSummary)
+
+rf_tune <- train(HeartDisease ~ ., data = train_data,
+                 method = "rf",
+                 metric = "ROC",
+                 trControl = ctrl,
+                 tuneGrid = data.frame(mtry = c(2, 3, 4, 5, 6)))
+
+cat("Optimal mtry:", rf_tune$bestTune$mtry, "\n")
+```
+
+```{r rf-cv-plot, fig.cap="5-fold CV AUC for different values of mtry"}
+plot(rf_tune, xlab = "mtry", ylab = "CV AUC")
+```
+
+```{r rf-predict, echo=TRUE}
+# Predictions on test set
+rf_pred  <- predict(rf_tune, test_data)
+rf_probs <- predict(rf_tune, test_data, type = "prob")[, "Yes"]
+
+# Confusion matrix
+rf_cm <- confusionMatrix(rf_pred, test_data$HeartDisease, positive = "Yes")
+rf_cm
+```
+
+```{r varimp, fig.cap="Random Forest: variable importance (Mean Decrease in Gini)"}
+imp_df <- importance(rf_tune$finalModel) %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("Variable") %>%
+  arrange(MeanDecreaseGini)
+
+ggplot(imp_df, aes(x = reorder(Variable, MeanDecreaseGini), y = MeanDecreaseGini)) +
+  geom_col(fill = "tomato") +
+  coord_flip() +
+  labs(x = "", y = "Mean Decrease in Gini",
+       title = "Variable Importance - Random Forest") +
+  theme_minimal()
+```
+
+The variable importance plot confirms that `ST_SlopeUp`, `ST_SlopeFlat`, and `Oldpeak` are the strongest predictors, followed by `ExerciseAnginaY` and `MaxHR`. These are consistent with the significant coefficients found in logistic regression, suggesting both models agree on which clinical features matter most.
+
+## Model Comparison
+
+```{r roc-curves, fig.cap="ROC curves for logistic regression and random forest on the test set"}
+log_roc <- roc(test_data$HeartDisease, log_probs,
+               levels = c("No", "Yes"), direction = "<", quiet = TRUE)
+rf_roc  <- roc(test_data$HeartDisease, rf_probs,
+               levels = c("No", "Yes"), direction = "<", quiet = TRUE)
+
+plot(log_roc, col = "steelblue", lwd = 2,
+     main = "ROC Curves - Test Set")
+plot(rf_roc,  col = "tomato",    lwd = 2, add = TRUE)
+legend("bottomright",
+       legend = c(paste0("Logistic (AUC = ", round(auc(log_roc), 3), ")"),
+                  paste0("Random Forest (AUC = ", round(auc(rf_roc), 3), ")")),
+       col = c("steelblue", "tomato"), lwd = 2)
+```
+
+```{r comparison-table}
+results <- data.frame(
+  Method      = c("Logistic Regression", "Random Forest"),
+  Accuracy    = c(log_cm$overall["Accuracy"],   rf_cm$overall["Accuracy"]),
+  Sensitivity = c(log_cm$byClass["Sensitivity"], rf_cm$byClass["Sensitivity"]),
+  Specificity = c(log_cm$byClass["Specificity"], rf_cm$byClass["Specificity"]),
+  AUC         = c(as.numeric(auc(log_roc)),      as.numeric(auc(rf_roc)))
+)
+results[, 2:5] <- round(results[, 2:5], 3)
+kable(results, caption = "Test set performance: logistic regression vs random forest")
+```
+
+Both methods perform well on the test set. The random forest achieves a higher AUC, indicating better overall discrimination between classes. Logistic regression, while slightly lower in performance, provides directly interpretable coefficients: `ST_Slope`, `ChestPainType`, and `ExerciseAngina` are among the strongest predictors.
+
+In terms of the **bias-variance tradeoff**: logistic regression is a high-bias, low-variance model that assumes a linear decision boundary. Random forest is more flexible (lower bias) but averages over many trees to control variance. For this dataset with mixed categorical and continuous predictors, the added flexibility of random forest is beneficial but does not lead to dramatic gains, suggesting the decision boundary is approximately linear.
+
+**Limitations:** The dataset is relatively small (`r nrow(heart)` observations after pre-processing), which limits the reliability of test set estimates. Some class imbalance is present. The 0.5 classification threshold may not be optimal in a clinical setting where sensitivity (detecting true disease cases) is more important than overall accuracy.
+
+# Summary
+
+This project compared logistic regression and random forest for predicting heart disease from clinical features. Both methods performed well, with random forest achieving a higher AUC (0.944 vs 0.940) and accuracy (89.3% vs 85.9%). The most important predictors identified were `ST_Slope`, `ChestPainType`, `Oldpeak`, and `ExerciseAngina`. For a clinical decision-support context, the random forest is preferred for its slightly higher sensitivity, while logistic regression offers greater interpretability.'
+
+# AI declaration
+
+I used AI tools to support my work on this assignment in a limited and supplementary capacity. Specifically, I used AI to help generate plots when I encountered difficulties producing them independently in R, and to assist with interpreting and debugging error messages that arose while attempting to knit the R Markdown (.Rmd) file.
+
+All core analysis, interpretation of results are my own work. The AI was used only as a support tool to overcome technical challenges.
+
+# References
+
+Fedesoriano (2021). *Heart Failure Prediction Dataset*. Kaggle. \url{https://www.kaggle.com/datasets/fedesoriano/heart-failure-prediction}
+
+WHO (2025). *Cardiovascular diseases*. World Health Organization. \url{https://www.who.int/news-room/fact-sheets/detail/cardiovascular-diseases-(cvds)}
+
